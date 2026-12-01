@@ -60,7 +60,6 @@ class PetugasContextService
 
     /**
      * Memastikan petugas berhak mengakses pos tertentu.
-     *
      * Admin dapat mengakses semua pos aktif di Posyandunya.
      * Kader hanya dapat mengakses pos yang ditugaskan kepadanya.
      */

@@ -14,6 +14,7 @@ class Pemeriksaan extends PosyanduModel
         'pengukuran_ke',
         'nilai_numerik',
         'nilai_teks',
+        'nilai_boolean',
         'keterangan',
         'petugas_posyandu_id',
         'waktu_pemeriksaan',
@@ -24,6 +25,7 @@ class Pemeriksaan extends PosyanduModel
         return [
             'pengukuran_ke' => 'integer',
             'nilai_numerik' => 'decimal:3',
+            'nilai_boolean' => 'boolean',
             'waktu_pemeriksaan' => 'datetime',
         ];
     }

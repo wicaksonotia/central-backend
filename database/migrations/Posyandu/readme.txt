@@ -52,3 +52,4 @@ php artisan make:migration create_puskesmas_desa_table --path=database/migration
 php artisan make:migration create_puskesmas_user_table --path=database/migrations/Posyandu
 
 php artisan make:migration create_phone_otp_table --path=database/migrations/Posyandu
+php artisan make:migration add_nilai_boolean_to_pemeriksaan_table --path=database/migrations/Posyandu

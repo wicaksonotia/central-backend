@@ -57,6 +57,7 @@ class AntrianService
     /**
      * Memanggil warga.
      */
+
     public function panggil(
         User $user,
         int $kegiatanId,
@@ -86,6 +87,14 @@ class AntrianService
                 ]);
             }
 
+            // Ambil penugasan petugas berdasarkan user login
+            // sekaligus validasi hak akses terhadap POS.
+            $petugas = $this->petugasContext->authorizePosPemeriksaan(
+                $user,
+                (int) $pos->posyandu_id,
+                $posyanduPosId
+            );
+
             $antrian = $this->ambilAntrian(
                 $kegiatanId,
                 $posyanduPosId,
@@ -107,6 +116,7 @@ class AntrianService
                 ->max('urutan_panggil') + 1;
 
             $antrian->update([
+                'petugas_posyandu_id' => $petugas->id,
                 'status' => 'in_progress',
                 'urutan_panggil' => $urutanBerikutnya,
                 'waktu_mulai' => now(),
@@ -246,31 +256,41 @@ class AntrianService
                 ]);
             }
 
-            // Jenis pemeriksaan tetap berasal dari master pos_pemeriksaan.
+            // Jenis pemeriksaan wajib berdasarkan konfigurasi Pos.
             $jenisWajib = $posyanduPos->jenisPemeriksaan()
                 ->where('status', true)
                 ->where('wajib', true)
                 ->get();
 
+            // Ambil seluruh hasil pemeriksaan.
             $hasil = Pemeriksaan::query()
                 ->where('kunjungan_pos_id', $kunjunganPos->id)
                 ->get()
-                ->keyBy('jenis_pemeriksaan_id');
+                ->groupBy('jenis_pemeriksaan_id');
 
             $belumDiisi = [];
 
             foreach ($jenisWajib as $jenis) {
-                $pemeriksaan = $hasil->get($jenis->id);
+                $pengukuran = $hasil->get($jenis->id, collect());
 
-                $sudahDiisi = false;
+                $sudahDiisi = $pengukuran->contains(
+                    function ($item) use ($jenis) {
+                        switch ($jenis->tipe_nilai) {
+                            case 'numeric':
+                                return $item->nilai_numerik !== null;
 
-                if ($pemeriksaan) {
-                    if ($jenis->tipe_nilai === 'numeric') {
-                        $sudahDiisi = $pemeriksaan->nilai_numerik !== null;
-                    } else {
-                        $sudahDiisi = filled($pemeriksaan->nilai_teks);
+                            case 'text':
+                                return filled($item->nilai_teks);
+
+                            case 'boolean':
+                                // false tetap dianggap sebagai hasil yang valid.
+                                return $item->nilai_boolean !== null;
+
+                            default:
+                                return false;
+                        }
                     }
-                }
+                );
 
                 if (!$sudahDiisi) {
                     $belumDiisi[] = $jenis->nama;

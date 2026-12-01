@@ -73,8 +73,16 @@ class PemeriksaanService
             }
 
             foreach ($data as $item) {
+                $jenisId = $item['jenis_pemeriksaan_id'] ?? null;
+
+                if (!$jenisId) {
+                    throw ValidationException::withMessages([
+                        'pemeriksaan' => 'Jenis pemeriksaan harus dipilih.',
+                    ]);
+                }
+
                 $jenis = JenisPemeriksaan::query()
-                    ->whereKey($item['jenis_pemeriksaan_id'])
+                    ->whereKey($jenisId)
                     ->where(
                         'pos_pemeriksaan_id',
                         $posyanduPos->pos_pemeriksaan_id
@@ -88,25 +96,69 @@ class PemeriksaanService
                     ]);
                 }
 
-                $nilaiNumerik = $item['nilai_numerik'] ?? null;
-                $nilaiTeks = $item['nilai_teks'] ?? null;
+                // Semua kolom nilai diawali null.
+                $nilaiNumerik = null;
+                $nilaiTeks = null;
+                $nilaiBoolean = null;
 
-                if (
-                    $jenis->tipe_nilai === 'numeric' &&
-                    $nilaiNumerik === null
-                ) {
-                    throw ValidationException::withMessages([
-                        'pemeriksaan' => "Nilai numerik untuk {$jenis->nama} wajib diisi.",
-                    ]);
-                }
+                switch ($jenis->tipe_nilai) {
+                    case 'numeric':
+                        $nilai = $item['nilai_numerik'] ?? null;
 
-                if (
-                    $jenis->tipe_nilai !== 'numeric' &&
-                    blank($nilaiTeks)
-                ) {
-                    throw ValidationException::withMessages([
-                        'pemeriksaan' => "Nilai teks untuk {$jenis->nama} wajib diisi.",
-                    ]);
+                        if (
+                            $nilai === null ||
+                            $nilai === '' ||
+                            !is_numeric($nilai)
+                        ) {
+                            throw ValidationException::withMessages([
+                                'pemeriksaan' => "Nilai {$jenis->nama} harus berupa angka yang valid.",
+                            ]);
+                        }
+
+                        $nilaiNumerik = $nilai;
+                        break;
+
+                    case 'text':
+                        $nilai = $item['nilai_teks'] ?? null;
+
+                        if (blank($nilai)) {
+                            throw ValidationException::withMessages([
+                                'pemeriksaan' => "Nilai {$jenis->nama} wajib diisi.",
+                            ]);
+                        }
+
+                        $nilaiTeks = $nilai;
+                        break;
+
+                    case 'boolean':
+                        $nilai = $item['nilai_boolean'] ?? null;
+
+                        if (
+                            $nilai === null ||
+                            !in_array($nilai, [
+                                true,
+                                false,
+                                0,
+                                1,
+                                '0',
+                                '1',
+                            ], true)
+                        ) {
+                            throw ValidationException::withMessages([
+                                'pemeriksaan' => "Nilai {$jenis->nama} harus berupa Ya atau Tidak.",
+                            ]);
+                        }
+
+                        $nilaiBoolean = filter_var(
+                            $nilai,
+                            FILTER_VALIDATE_BOOLEAN
+                        );
+                        break;
+
+                    default:
+                        throw ValidationException::withMessages([
+                            'pemeriksaan' => "Tipe nilai {$jenis->nama} belum didukung.",
+                        ]);
                 }
 
                 Pemeriksaan::updateOrCreate(
@@ -118,6 +170,7 @@ class PemeriksaanService
                     [
                         'nilai_numerik' => $nilaiNumerik,
                         'nilai_teks' => $nilaiTeks,
+                        'nilai_boolean' => $nilaiBoolean,
                         'keterangan' => $item['keterangan'] ?? null,
                         'petugas_posyandu_id' => $petugasPosyanduId,
                         'waktu_pemeriksaan' => now(),
@@ -170,6 +223,7 @@ class PemeriksaanService
             ->get();
 
         $hasilPemeriksaan = $kunjunganPos->pemeriksaan
+            ->sortBy('pengukuran_ke')
             ->groupBy('jenis_pemeriksaan_id');
 
         $posPemeriksaan = $posyanduPos->posPemeriksaan;
@@ -224,6 +278,7 @@ class PemeriksaanService
                                 'pengukuran_ke' => $item->pengukuran_ke,
                                 'nilai_numerik' => $item->nilai_numerik,
                                 'nilai_teks' => $item->nilai_teks,
+                                'nilai_boolean' => $item->nilai_boolean,
                                 'keterangan' => $item->keterangan,
                                 'waktu_pemeriksaan' => $item->waktu_pemeriksaan,
                             ];

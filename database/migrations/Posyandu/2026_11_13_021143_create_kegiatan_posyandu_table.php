@@ -9,6 +9,7 @@ return new class extends Migration
     /**
      * Status kegiatan:
      * - draft
+     * - published
      * - berlangsung
      * - selesai
      * - dibatalkan

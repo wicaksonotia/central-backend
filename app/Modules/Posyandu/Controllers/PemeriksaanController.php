@@ -21,11 +21,21 @@ class PemeriksaanController extends Controller
         int $kunjunganPosId
     ): JsonResponse {
         $validated = $request->validate([
-            'pemeriksaan' => ['required', 'array', 'min:1'],
+            'pemeriksaan' => [
+                'required',
+                'array',
+                'min:1',
+            ],
+
+            'pemeriksaan.*' => [
+                'required',
+                'array',
+            ],
 
             'pemeriksaan.*.jenis_pemeriksaan_id' => [
                 'required',
                 'integer',
+                'exists:posyandu.jenis_pemeriksaan,id',
             ],
 
             'pemeriksaan.*.pengukuran_ke' => [
@@ -35,13 +45,21 @@ class PemeriksaanController extends Controller
             ],
 
             'pemeriksaan.*.nilai_numerik' => [
+                'sometimes',
                 'nullable',
                 'numeric',
             ],
 
             'pemeriksaan.*.nilai_teks' => [
+                'sometimes',
                 'nullable',
                 'string',
+            ],
+
+            'pemeriksaan.*.nilai_boolean' => [
+                'sometimes',
+                'nullable',
+                'boolean',
             ],
 
             'pemeriksaan.*.keterangan' => [

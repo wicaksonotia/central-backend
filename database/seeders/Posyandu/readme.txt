@@ -16,4 +16,4 @@ php artisan make:seeder Posyandu/PuskesmasDesaSeeder
 
 php artisan db:seed \
   --database=posyandu \
-  --class="Database\\Seeders\\Posyandu\\PosyanduSeeder"
+  --class="Database\\Seeders\\Posyandu\\JenisPemeriksaanSeeder"

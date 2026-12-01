@@ -21,7 +21,7 @@ class KunjunganService
 
     /**
      * Mendaftarkan warga ke kegiatan Posyandu
-     * sekaligus membentuk antrean pemeriksaan.
+     * sekaligus membentuk status setiap POS pemeriksaan.
      */
     public function daftarWarga(
         int $kegiatanId,
@@ -39,8 +39,9 @@ class KunjunganService
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            // Pastikan petugas bertugas pada Posyandu kegiatan.
-            $this->petugasContext->petugasAssignment(
+            // Pastikan petugas memiliki penugasan aktif
+            // pada Posyandu kegiatan.
+            $petugasPendaftaran = $this->petugasContext->petugasAssignment(
                 $user,
                 (int) $kegiatan->posyandu_id
             );
@@ -109,7 +110,7 @@ class KunjunganService
                 ]);
             }
 
-            // Ambil master POS berdasarkan jenis pemeriksaan
+            // Ambil POS berdasarkan jenis pemeriksaan
             // yang berlaku untuk kelompok usia warga.
             $posPemeriksaanIds = DB::connection('posyandu')
                 ->table('jenis_pemeriksaan')
@@ -136,6 +137,17 @@ class KunjunganService
                 ->map(fn($id) => (int) $id)
                 ->all();
 
+            // POS-01 (Pendaftaran) berlaku untuk semua kelompok usia.
+            $posPendaftaranId = DB::connection('posyandu')
+                ->table('pos_pemeriksaan')
+                ->where('kode', 'POS-01')
+                ->where('status', true)
+                ->value('id');
+
+            if ($posPendaftaranId) {
+                $posPemeriksaanIds[] = (int) $posPendaftaranId;
+            }
+
             // POS-04 (Pencatatan dan Keluhan) berlaku
             // untuk semua kelompok usia.
             $posKeluhanId = DB::connection('posyandu')
@@ -148,25 +160,34 @@ class KunjunganService
                 $posPemeriksaanIds[] = (int) $posKeluhanId;
             }
 
+            // Hilangkan ID POS duplikat.
             $posPemeriksaanIds = array_values(
                 array_unique($posPemeriksaanIds)
             );
 
             // Ambil konfigurasi POS aktif milik Posyandu kegiatan.
-            // Urutan mengikuti konfigurasi masing-masing Posyandu.
+            // Relasi posPemeriksaan dimuat sekaligus.
             $daftarPos = PosyanduPos::query()
+                ->with('posPemeriksaan')
                 ->where('posyandu_id', $kegiatan->posyandu_id)
                 ->where('status', true)
                 ->whereIn('pos_pemeriksaan_id', $posPemeriksaanIds)
                 ->orderBy('urutan')
                 ->get();
 
-            // Pastikan tersedia POS pemeriksaan untuk kunjungan.
-            if ($daftarPos->isEmpty()) {
+            // Pastikan POS-01 tersedia dalam konfigurasi Posyandu.
+            $posPendaftaran = $daftarPos->first(
+                fn($pos) => $pos->posPemeriksaan?->kode === 'POS-01'
+            );
+
+            if (!$posPendaftaran) {
                 throw ValidationException::withMessages([
-                    'posyandu_pos' => 'Belum ada pos pemeriksaan aktif yang sesuai dengan kelompok usia warga.',
+                    'posyandu_pos' => 'POS-01 (Pendaftaran) belum dikonfigurasi atau tidak aktif pada Posyandu ini.',
                 ]);
             }
+
+            // Waktu pendaftaran POS-01.
+            $waktuPendaftaran = now();
 
             // Buat data kunjungan.
             $kunjungan = Kunjungan::create([
@@ -177,12 +198,34 @@ class KunjunganService
                 'created_by' => $user->id,
             ]);
 
-            // Buat antrean pada setiap POS yang berlaku.
+            // Bentuk status setiap POS.
             foreach ($daftarPos as $pos) {
+                $isPendaftaran = (int) $pos->id === (int) $posPendaftaran->id;
+
                 KunjunganPos::create([
                     'kunjungan_id' => $kunjungan->id,
                     'posyandu_pos_id' => $pos->id,
-                    'status' => 'waiting',
+
+                    'petugas_posyandu_id' => $isPendaftaran
+                        ? $petugasPendaftaran->id
+                        : null,
+
+                    'status' => $isPendaftaran
+                        ? 'completed'
+                        : 'waiting',
+
+                    // POS-01 menggunakan nomor antrean utama.
+                    'urutan_panggil' => $isPendaftaran
+                        ? $nomorAntrian
+                        : null,
+
+                    'waktu_mulai' => $isPendaftaran
+                        ? $waktuPendaftaran
+                        : null,
+
+                    'waktu_selesai' => $isPendaftaran
+                        ? $waktuPendaftaran
+                        : null,
                 ]);
             }
 

@@ -8,6 +8,7 @@ use App\Modules\Posyandu\Models\Kunjungan;
 use App\Modules\Posyandu\Models\PosyanduPos;
 use App\Modules\Posyandu\Models\KunjunganPos;
 use App\Modules\Posyandu\Models\Pemeriksaan;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -163,6 +164,19 @@ class AntrianService
                 ]);
             }
 
+            // Jika antrean sedang dikerjakan, hanya petugas pemilik
+            // antrean atau admin yang boleh melewatinya.
+            if ($antrian->status === 'in_progress') {
+                $pos = PosyanduPos::query()
+                    ->findOrFail($posyanduPosId);
+
+                $this->validasiPemilikAntrian(
+                    $user,
+                    $pos,
+                    $antrian
+                );
+            }
+
             $antrian->update([
                 'status' => 'skipped',
             ]);
@@ -209,6 +223,7 @@ class AntrianService
             }
 
             $antrian->update([
+                'petugas_posyandu_id' => null,
                 'status' => 'waiting',
                 'urutan_panggil' => null,
                 'waktu_mulai' => null,
@@ -256,6 +271,13 @@ class AntrianService
                 ]);
             }
 
+            // Pastikan antrean diselesaikan oleh petugas yang memanggilnya.
+            $this->validasiPemilikAntrian(
+                $user,
+                $posyanduPos,
+                $kunjunganPos
+            );
+
             // Jenis pemeriksaan wajib berdasarkan konfigurasi Pos.
             $jenisWajib = $posyanduPos->jenisPemeriksaan()
                 ->where('status', true)
@@ -277,6 +299,12 @@ class AntrianService
                     function ($item) use ($jenis) {
                         switch ($jenis->tipe_nilai) {
                             case 'numeric':
+                                if ($jenis->kode === 'BB') {
+                                    return $item->nilai_numerik !== null
+                                        && is_numeric($item->nilai_numerik)
+                                        && (float) $item->nilai_numerik > 0;
+                                }
+
                                 return $item->nilai_numerik !== null;
 
                             case 'text':
@@ -335,6 +363,38 @@ class AntrianService
                 'pemeriksaan.jenisPemeriksaan',
             ]);
         });
+    }
+
+    /**
+     * Memastikan antrean ditangani oleh petugas yang sedang login.
+     *
+     * Admin Posyandu boleh menangani semua antrean.
+     * Kader hanya boleh menangani antrean miliknya sendiri.
+     */
+    private function validasiPemilikAntrian(
+        User $user,
+        PosyanduPos $posyanduPos,
+        KunjunganPos $kunjunganPos
+    ): void {
+        $assignment = $this->petugasContext->petugasAssignment(
+            $user,
+            (int) $posyanduPos->posyandu_id
+        );
+
+        // Admin Posyandu boleh menangani semua antrean.
+        if ($assignment->peran === 'admin') {
+            return;
+        }
+
+        if (
+            !$kunjunganPos->petugas_posyandu_id ||
+            (int) $kunjunganPos->petugas_posyandu_id !==
+            (int) $assignment->id
+        ) {
+            throw new AuthorizationException(
+                'Anda tidak berwenang menangani antrean milik petugas lain.'
+            );
+        }
     }
 
     /**

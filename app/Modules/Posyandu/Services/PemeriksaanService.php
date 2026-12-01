@@ -6,6 +6,7 @@ use App\Modules\Posyandu\Models\KunjunganPos;
 use App\Modules\Posyandu\Models\JenisPemeriksaan;
 use App\Modules\Posyandu\Models\Pemeriksaan;
 use App\Modules\Posyandu\Models\User;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -31,7 +32,7 @@ class PemeriksaanService
             $kunjunganPos = KunjunganPos::query()
                 ->with([
                     'kunjungan.kegiatan',
-                    'posyanduPos',
+                    'posyanduPos.posPemeriksaan',
                 ])
                 ->whereKey($kunjunganPosId)
                 ->lockForUpdate()
@@ -55,7 +56,8 @@ class PemeriksaanService
 
             $petugasPosyanduId = $this->cariPetugas(
                 $user,
-                $kunjunganPos
+                $kunjunganPos,
+                true
             );
 
             // Validasi kombinasi jenis pemeriksaan dan nomor pengukuran.
@@ -70,6 +72,42 @@ class PemeriksaanService
                 throw ValidationException::withMessages([
                     'pemeriksaan' => 'Jenis pemeriksaan dan nomor pengukuran tidak boleh duplikat.',
                 ]);
+            }
+
+            // validasi BB
+            $isPos02 = $posyanduPos->posPemeriksaan?->kode === 'POS-02';
+
+            if ($isPos02) {
+                $jenisBB = JenisPemeriksaan::query()
+                    ->where('pos_pemeriksaan_id', $posyanduPos->pos_pemeriksaan_id)
+                    ->where('kode', 'BB')
+                    ->where('status', true)
+                    ->first();
+
+                if (!$jenisBB) {
+                    throw ValidationException::withMessages([
+                        'pemeriksaan' => 'Konfigurasi pemeriksaan berat badan tidak ditemukan.',
+                    ]);
+                }
+
+                $itemBB = collect($data)->first(
+                    fn($item) =>
+                    (int) ($item['jenis_pemeriksaan_id'] ?? 0) ===
+                        (int) $jenisBB->id
+                );
+
+                $nilaiBB = $itemBB['nilai_numerik'] ?? null;
+
+                if (
+                    $nilaiBB === null ||
+                    $nilaiBB === '' ||
+                    !is_numeric($nilaiBB) ||
+                    (float) $nilaiBB <= 0
+                ) {
+                    throw ValidationException::withMessages([
+                        'pemeriksaan' => 'Berat badan wajib diisi dan harus lebih dari 0.',
+                    ]);
+                }
             }
 
             foreach ($data as $item) {
@@ -105,6 +143,16 @@ class PemeriksaanService
                     case 'numeric':
                         $nilai = $item['nilai_numerik'] ?? null;
 
+                        // TB pada POS-02 boleh kosong atau null.
+                        if (
+                            $isPos02 &&
+                            strtoupper($jenis->kode) === 'TB' &&
+                            ($nilai === null || $nilai === '')
+                        ) {
+                            $nilaiNumerik = null;
+                            break;
+                        }
+
                         if (
                             $nilai === null ||
                             $nilai === '' ||
@@ -112,6 +160,28 @@ class PemeriksaanService
                         ) {
                             throw ValidationException::withMessages([
                                 'pemeriksaan' => "Nilai {$jenis->nama} harus berupa angka yang valid.",
+                            ]);
+                        }
+
+                        // BB tidak boleh nol atau negatif.
+                        if (
+                            $isPos02 &&
+                            strtoupper($jenis->kode) === 'BB' &&
+                            (float) $nilai <= 0
+                        ) {
+                            throw ValidationException::withMessages([
+                                'pemeriksaan' => 'Berat badan harus lebih dari 0.',
+                            ]);
+                        }
+
+                        // TB tidak boleh negatif.
+                        if (
+                            $isPos02 &&
+                            strtoupper($jenis->kode) === 'TB' &&
+                            (float) $nilai < 0
+                        ) {
+                            throw ValidationException::withMessages([
+                                'pemeriksaan' => 'Tinggi badan tidak boleh negatif.',
                             ]);
                         }
 
@@ -178,6 +248,28 @@ class PemeriksaanService
                 );
             }
 
+            // POS-02 otomatis selesai setelah BB dan TB berhasil disimpan.
+            if ($isPos02) {
+                $waktuSelesai = now();
+
+                $kunjunganPos->update([
+                    'status' => 'completed',
+                    'waktu_selesai' => $waktuSelesai,
+                ]);
+
+                // Periksa apakah seluruh POS dalam kunjungan sudah selesai.
+                $masihAdaAntrean = KunjunganPos::query()
+                    ->where('kunjungan_id', $kunjunganPos->kunjungan_id)
+                    ->where('status', '!=', 'completed')
+                    ->exists();
+
+                if (!$masihAdaAntrean) {
+                    $kunjunganPos->kunjungan->update([
+                        'status' => 'selesai',
+                    ]);
+                }
+            }
+            
             return $kunjunganPos->fresh([
                 'kunjungan.warga',
                 'posyanduPos.posPemeriksaan',
@@ -290,11 +382,13 @@ class PemeriksaanService
     }
 
     /**
-     * Memastikan petugas memiliki akses ke POS kunjungan.
+     * Memastikan petugas memiliki akses ke POS kunjungan
+     * dan merupakan petugas yang menangani antrean.
      */
     private function cariPetugas(
         User $user,
-        KunjunganPos $kunjunganPos
+        KunjunganPos $kunjunganPos,
+        bool $wajibPemilik = false
     ): int {
         $kegiatan = $kunjunganPos->kunjungan?->kegiatan;
         $posyanduPos = $kunjunganPos->posyanduPos;
@@ -314,11 +408,36 @@ class PemeriksaanService
             ]);
         }
 
+        // Validasi akses petugas terhadap POS.
         $assignment = $this->petugasContext->authorizePosPemeriksaan(
             $user,
             (int) $kegiatan->posyandu_id,
             (int) $posyanduPos->id
         );
+
+        // Admin boleh mengakses seluruh antrean di Posyandunya.
+        if ($assignment->peran === 'admin') {
+            return (int) $assignment->id;
+        }
+
+        $petugasPemilikId = $kunjunganPos->petugas_posyandu_id;
+
+        // Pemeriksaan yang sedang berlangsung wajib memiliki petugas.
+        if ($wajibPemilik && !$petugasPemilikId) {
+            throw ValidationException::withMessages([
+                'petugas_posyandu_id' => 'Antrean belum memiliki petugas yang menangani.',
+            ]);
+        }
+
+        // Kader hanya boleh mengakses antrean miliknya.
+        if (
+            $petugasPemilikId !== null &&
+            (int) $petugasPemilikId !== (int) $assignment->id
+        ) {
+            throw new AuthorizationException(
+                'Anda tidak berwenang mengakses pemeriksaan yang ditangani petugas lain.'
+            );
+        }
 
         return (int) $assignment->id;
     }
